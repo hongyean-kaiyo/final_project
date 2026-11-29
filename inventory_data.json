@@ -23,15 +23,15 @@
             "name": "Coca",
             "category_id": 2,
             "price": 0.5,
-            "quantity": 4,
+            "quantity": 6,
             "shelf": "1",
             "min_stock": 10,
             "active": true
         },
         {
             "product_id": "2",
-            "name": "Hambuger",
-            "category_id": 2,
+            "name": "Hamburger",
+            "category_id": 1,
             "price": 3.0,
             "quantity": 85,
             "shelf": "2",
@@ -44,6 +44,11 @@
             "username": "admin",
             "password_hash": "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
             "role": "Admin"
+        },
+        {
+            "username": "Sorng",
+            "password_hash": "fe2592b42a727e977f055947385b709cc82b16b9a87f88c6abf3900d65d0cdc3",
+            "role": "Staff"
         }
     ],
     "transactions": [
@@ -64,6 +69,24 @@
             "supplier_id": null,
             "date": "2026-11-29 21:59:51",
             "username": "admin"
+        },
+        {
+            "tx_id": 3,
+            "product_id": "1",
+            "kind": "IN",
+            "quantity": 150,
+            "supplier_id": 1,
+            "date": "2026-11-29 22:21:08",
+            "username": "Sorng"
+        },
+        {
+            "tx_id": 4,
+            "product_id": "1",
+            "kind": "OUT",
+            "quantity": 148,
+            "supplier_id": null,
+            "date": "2026-11-29 22:21:43",
+            "username": "Sorng"
         }
     ]
 }
