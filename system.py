@@ -1,19 +1,11 @@
-"""Business logic, rules, permission checks, JSON file saving."""
+"""Business logic, rules, permission checks, JSON file saving"""
 
-import hashlib
 import json
 from datetime import datetime
-
 from models import Category, Supplier, Product, StockTransaction
-from users import User
-from ui import ask
+from users import Admin, Staff, make_user, hash_password
 
 DATA_FILE = "inventory_data.json"
-
-
-def hash_password(password):
-    """users.py has no hashing, so system.py does it."""
-    return hashlib.sha256(password.encode()).hexdigest()
 
 
 class InventorySystem:
@@ -33,22 +25,18 @@ class InventorySystem:
             self.categories = [Category(**c) for c in data["categories"]]
             self.suppliers = [Supplier(**s) for s in data["suppliers"]]
             self.products = [Product(**p) for p in data["products"]]
-            # User.password stores the HASH (never the plain password)
-            self.users = [User(u["username"], u["password_hash"], u["role"])
+            self.users = [make_user(u["username"], u["password_hash"], u["role"])
                           for u in data["users"]]
             self.transactions = [StockTransaction(**t) for t in data["transactions"]]
         except FileNotFoundError:
             self.create_defaults()
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (json.JSONDecodeError, KeyError, TypeError):
             print("Data file is damaged. Starting with default data.")
             self.create_defaults()
 
     def create_defaults(self):
         self.categories = [Category(1, "General")]
-        self.suppliers = []
-        self.products = []
-        self.transactions = []
-        self.users = [User("admin", hash_password("admin123"), "admin")]
+        self.users = [Admin("admin", hash_password("admin123"))]
         self.save()
 
     def save(self):
@@ -56,8 +44,7 @@ class InventorySystem:
             "categories": [c.to_dict() for c in self.categories],
             "suppliers": [s.to_dict() for s in self.suppliers],
             "products": [p.to_dict() for p in self.products],
-            "users": [{"username": u.username, "password_hash": u.password,
-                       "role": u.role} for u in self.users],
+            "users": [u.to_dict() for u in self.users],
             "transactions": [t.to_dict() for t in self.transactions],
         }
         with open(DATA_FILE, "w") as f:
@@ -71,7 +58,7 @@ class InventorySystem:
 
     def login(self, username, password):
         for u in self.users:
-            if u.username == username and u.password == hash_password(password):
+            if u.username == username and u.password_hash == hash_password(password):
                 return u
         return None
 
@@ -110,14 +97,14 @@ class InventorySystem:
     def next_id(self, items, attr):
         return max([getattr(i, attr) for i in items], default=0) + 1
 
-    # ---------- Products (logic) ----------
+    # ---------- Products ----------
     def list_products(self, user):
         self.check(user, "view_products")
-        can_see_all = user.can("add_product")      # admins also see deactivated products
+        can_see_all = user.can("manage_products")
         return [p for p in self.products if p.active or can_see_all]
 
     def search_products(self, user, keyword):
-        self.check(user, "search_product")
+        self.check(user, "view_products")
         keyword = keyword.lower()
         results = []
         for p in self.list_products(user):
@@ -126,9 +113,9 @@ class InventorySystem:
                 results.append(p)
         return results
 
-    def create_product(self, user, product_id, name, category_id,
-                       price, quantity, shelf, min_stock):
-        self.check(user, "add_product")
+    def add_product(self, user, product_id, name, category_id,
+                    price, quantity, shelf, min_stock):
+        self.check(user, "manage_products")
         product_id = product_id.upper()
         if product_id == "" or name == "":
             raise ValueError("Product ID and name are required.")
@@ -138,7 +125,6 @@ class InventorySystem:
             raise ValueError("Every product must belong to a valid category.")
         if min_stock < 0:
             raise ValueError("Minimum stock cannot be negative.")
-        # Product's setters check price > 0 and quantity >= 0
         self.products.append(Product(product_id, name, category_id,
                                      price, quantity, shelf, min_stock))
         self.save()
@@ -224,68 +210,103 @@ class InventorySystem:
         self.check(user, "view_own_history")
         return [t for t in self.transactions if t.username == user.username]
 
-    # ---------- Screens used by ui.py ----------
-    # ui.py calls these with only (user), so they ask the questions and print
-    # the results themselves. Errors are caught here so the menu never crashes.
-    
-    def print_products(self, products):
-        if not products:
-            print("No products found.")
-            return
-        print(f"\n{'ID':<8}{'Name':<20}{'Category':<14}{'Price':>9}"
-              f"{'Qty':>6}{'Min':>5}  {'Shelf':<8}Status")
-        print("-" * 80)
-        for p in products:
-            if not p.active:
-                status = "INACTIVE"
-            elif p.is_low():
-                status = "LOW"
-            else:
-                status = "OK"
-            print(f"{p.product_id:<8}{p.name:<20}{self.category_name(p.category_id):<14}"
-                  f"{p.price:>9.2f}{p.quantity:>6}{p.min_stock:>5}  {p.shelf:<8}{status}")
+    # ---------- Categories ----------
+    def list_categories(self, user):
+        self.check(user, "manage_categories")
+        return self.categories
 
-    def show_products(self, user):
-        try:
-            self.print_products(self.list_products(user))
-        except PermissionError as e:
-            print(e)
+    def add_category(self, user, name):
+        self.check(user, "manage_categories")
+        if name == "":
+            raise ValueError("Category name is required.")
+        self.categories.append(Category(self.next_id(self.categories, "cat_id"), name))
+        self.save()
 
-    def search_product(self, user):
-        try:
-            self.check(user, "search_product")      # check before asking anything
-            keyword = ask("Search keyword (ID, name, category or shelf): ")
-            self.print_products(self.search_products(user, keyword))
-        except PermissionError as e:
-            print(e)
+    def rename_category(self, user, cat_id, name):
+        self.check(user, "manage_categories")
+        c = self.find_category(cat_id)
+        if c is None or name == "":
+            raise ValueError("Category not found or name is empty.")
+        c.name = name
+        self.save()
 
-    def to_number(self, text, kind):
-        try:
-            return kind(text)
-        except ValueError:
-            raise ValueError(f"'{text}' is not a valid number.")
+    def delete_category(self, user, cat_id):
+        self.check(user, "manage_categories")
+        c = self.find_category(cat_id)
+        if c is None:
+            raise ValueError("Category not found.")
+        if any(p.category_id == cat_id for p in self.products):
+            raise ValueError("Category is used by products. Cannot delete.")
+        self.categories.remove(c)
+        self.save()
 
-    def ask_number(self, message, kind):
-        return self.to_number(ask(message), kind)
+    # ---------- Suppliers ----------
+    def list_suppliers(self, user):
+        if not user.can("manage_suppliers"):
+            self.check(user, "view_suppliers")
+        return self.suppliers
 
-    def add_product(self, user):
-        try:
-            self.check(user, "add_product")
-            print("\n--- Add Product ---")
-            print("Categories:", ", ".join(f"{c.cat_id}={c.name}" for c in self.categories))
-            product_id = ask("Product ID: ")
-            name = ask("Name: ")
-            category_id = self.ask_number("Category ID: ", int)
-            price = self.ask_number("Price: ", float)
-            quantity = self.ask_number("Quantity: ", int)
-            shelf = ask("Shelf: ")
-            min_stock_text = ask("Minimum stock (default 5): ")
-            min_stock = self.to_number(min_stock_text, int) if min_stock_text else 5
-            self.create_product(user, product_id, name, category_id,
-                                price, quantity, shelf, min_stock)
-            print("Product added.")
-        except PermissionError as e:
-            print(e)
-        except ValueError as e:
-            # also catches int()/float() conversion errors
-            print(f"Could not add product: {e}")
+    def add_supplier(self, user, name, contact, address):
+        self.check(user, "manage_suppliers")
+        if name == "":
+            raise ValueError("Supplier name is required.")
+        self.suppliers.append(Supplier(self.next_id(self.suppliers, "supplier_id"),
+                                       name, contact, address))
+        self.save()
+
+    def update_supplier(self, user, supplier_id, name, contact, address):
+        self.check(user, "manage_suppliers")
+        s = self.find_supplier(supplier_id)
+        if s is None:
+            raise ValueError("Supplier not found.")
+        s.name = name or s.name
+        s.contact = contact or s.contact
+        s.address = address or s.address
+        self.save()
+
+    def delete_supplier(self, user, supplier_id):
+        self.check(user, "manage_suppliers")
+        s = self.find_supplier(supplier_id)
+        if s is None:
+            raise ValueError("Supplier not found.")
+        if any(t.supplier_id == supplier_id for t in self.transactions):
+            raise ValueError("Supplier is used in transactions. Cannot delete.")
+        self.suppliers.remove(s)
+        self.save()
+
+    # ---------- Users ----------
+    def list_users(self, user):
+        self.check(user, "manage_users")
+        return self.users
+
+    def add_staff(self, user, username, password):
+        self.check(user, "manage_users")
+        if username == "" or len(password) < 4:
+            raise ValueError("Username required and password needs at least 4 characters.")
+        if any(u.username == username for u in self.users):
+            raise ValueError("Username already exists.")
+        self.users.append(Staff(username, hash_password(password)))
+        self.save()
+
+    def delete_staff(self, user, username):
+        self.check(user, "manage_users")
+        for u in self.users:
+            if u.username == username:
+                if u.role == "Admin":
+                    raise ValueError("Admin accounts cannot be deleted.")
+                self.users.remove(u)
+                self.save()
+                return
+        raise ValueError("User not found.")
+
+    # ---------- Dashboard ----------
+    def dashboard(self, user):
+        self.check(user, "dashboard")
+        active = [p for p in self.products if p.active]
+        return {
+            "total_products": len(active),
+            "total_quantity": sum(p.quantity for p in active),
+            "total_value": sum(p.price * p.quantity for p in active),
+            "low_stock": [p for p in active if p.is_low()],
+        }
+
